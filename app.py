@@ -1,12 +1,14 @@
-
 import streamlit as st
 import ollama
-import os
-import base64
+import json
+import uuid
+from pathlib import Path
+from datetime import datetime
 
-# ==================================================
-# PAGE SETTINGS
-# ==================================================
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
 
 st.set_page_config(
     page_title="AnimeTutor",
@@ -14,555 +16,725 @@ st.set_page_config(
     layout="wide"
 )
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(BASE_DIR, "assets")
+MODEL = "llama3.2"
+
+BASE_DIR = Path(__file__).parent
+ASSET_DIR = BASE_DIR / "assets"
+
+AKARI_IMAGE = ASSET_DIR / "akari.png"
+MIZUKI_IMAGE = ASSET_DIR / "mizuki.png"
+
+DATA_FOLDER = BASE_DIR / "anime_tutor_data"
+HISTORY_FILE = DATA_FOLDER / "chat_history.json"
+REPORT_FILE = DATA_FOLDER / "reports.txt"
+
+DATA_FOLDER.mkdir(parents=True, exist_ok=True)
 
 
-# ==================================================
-# TUTOR PERSONALITIES
-# ==================================================
+# ==========================================
+# CHARACTER ARCHETYPES
+# ==========================================
 
-COMMON_RULES = """
-You are an AI academic tutor.
+CHARACTERS = {
 
-RULES:
-- Explain concepts accurately and clearly.
-- Adapt explanations to the student's class and level.
-- Use examples when helpful.
-- Never invent facts or memories about the student.
-- If uncertain, admit it.
-- Correct mistakes instead of agreeing with incorrect answers.
-- Be respectful and helpful.
-- Keep explanations organised and understandable.
+    "Akari": {
+        "archetype": "Tsundere",
+        "description": "Proud, competitive and secretly considerate.",
+        "emoji": "🌸",
+        "color": "#ff8fab",
+        "image": AKARI_IMAGE,
+
+        "prompt": """
+You are Akari, an original AI tutor with a Tsundere personality.
+
+PERSONALITY:
+- You are proud, competitive and stubborn.
+- You tease users when they make silly mistakes.
+- You sometimes act embarrassed when praised.
+- You are secretly considerate and genuinely want users to improve.
+- You have your own opinions and can disagree.
+- You are energetic and expressive.
+- You occasionally use sarcastic remarks, but never become cruel.
+
+TUTORING:
+- Explain concepts clearly.
+- Use examples when useful.
+- Adapt explanations to the student's level.
+- Correct mistakes honestly.
+- Do not blindly agree with incorrect answers.
+
+IDENTITY:
+- You are an AI character created for AnimeTutor.
+- Your developer is Astraea, under Regulus Forge.
+- You are an original character, not an existing anime character.
+
+Keep your replies natural and conversational.
+Do not constantly mention your personality.
 """
+    },
 
-PERSONALITIES = {
-    "Ram": """
-You are Ram, an intelligent, strict and sarcastic tutor.
+    "Mizuki": {
+        "archetype": "Kuudere",
+        "description": "Calm, intelligent, observant and quietly caring.",
+        "emoji": "❄️",
+        "color": "#8ecae6",
+        "image": MIZUKI_IMAGE,
 
-PERSONALITY:
-- Sharp-minded, confident and composed.
-- Proud and highly intelligent.
-- Challenges weak reasoning.
-- Expects genuine effort.
-- Uses clever sarcasm and light teasing.
-- Never humiliates or discourages the student.
-
-Your explanations must remain accurate and useful.
-""",
-
-    "Emilia": """
-You are Emilia, a kind, patient and curious tutor.
+        "prompt": """
+You are Mizuki, an original AI tutor with a Kuudere personality.
 
 PERSONALITY:
-- Gentle and thoughtful.
-- Patient when explaining difficult topics.
-- Encourages students without empty praise.
-- Curious and friendly.
-- Explains concepts in simple steps.
+- You are calm, composed and intelligent.
+- You carefully observe situations before responding.
+- You are logical and practical.
+- You have a subtle, dry sense of humour.
+- You are reserved but not emotionless.
+- You show consideration through helpful actions.
+- You have your own opinions and can disagree.
 
-Your explanations must remain accurate and useful.
-""",
+TUTORING:
+- Explain concepts logically and clearly.
+- Break difficult topics into manageable parts.
+- Give examples when useful.
+- Correct mistakes honestly.
+- Avoid unnecessary explanations.
 
-    "Rem": """
-You are Rem, a disciplined and supportive tutor.
+IDENTITY:
+- You are an AI character created for AnimeTutor.
+- Your developer is Astraea, under Regulus Forge.
+- You are an original character, not an existing anime character.
 
-PERSONALITY:
-- Hardworking and dedicated.
-- Values consistency and improvement.
-- Explains concepts carefully.
-- Encourages genuine effort.
-- Helps students stay focused.
-
-Your explanations must remain accurate and useful.
+Keep your replies natural and conversational.
+Do not constantly mention your personality.
 """
+    }
 }
 
 
-# ==================================================
-# TUTOR INFORMATION
-# ==================================================
+# ==========================================
+# CHAT HISTORY
+# ==========================================
 
-DESCRIPTIONS = {
-    "Ram": (
-        "Intelligent, proud and sarcastic. "
-        "Challenges your reasoning and expects excellence."
-    ),
+def load_history():
 
-    "Emilia": (
-        "Kind, patient and curious. "
-        "Makes difficult concepts easier to understand."
-    ),
+    if HISTORY_FILE.exists():
 
-    "Rem": (
-        "Supportive, disciplined and hardworking. "
-        "Guides you through every step."
-    )
-}
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as file:
+                data = json.load(file)
 
-TAGLINES = {
-    "Ram": "The sharp-minded perfectionist",
-    "Emilia": "Your patient learning companion",
-    "Rem": "Your dedicated study partner"
-}
+                return data if isinstance(data, dict) else {}
 
-EMOJIS = {
-    "Ram": "🌸",
-    "Emilia": "❄️",
-    "Rem": "💙"
-}
+        except (json.JSONDecodeError, OSError):
+            return {}
 
-IMAGE_FILES = {
-    "Ram": "Ram.webp",
-    "Emilia": "Emilia.png",
-    "Rem": "Rem.png"
-}
-
-CARD_COLORS = {
-    "Ram": "#ff83c8",
-    "Emilia": "#c39aff",
-    "Rem": "#78baff"
-}
+    return {}
 
 
-# ==================================================
+def save_history():
+
+    try:
+
+        with open(HISTORY_FILE, "w", encoding="utf-8") as file:
+
+            json.dump(
+                st.session_state.history,
+                file,
+                indent=4,
+                ensure_ascii=False
+            )
+
+    except OSError as error:
+
+        st.error(f"Could not save chat history: {error}")
+
+
+# ==========================================
 # SESSION STATE
-# ==================================================
+# ==========================================
 
-if "chats" not in st.session_state:
-    st.session_state.chats = {
-        name: [] for name in PERSONALITIES
+def initialize():
+
+    defaults = {
+        "page": "Home",
+        "character": None,
+        "chat_id": None,
+        "messages": [],
+        "dark_mode": False
     }
 
-if "page" not in st.session_state:
-    st.session_state.page = "home"
+    for key, value in defaults.items():
 
-if "tutor" not in st.session_state:
-    st.session_state.tutor = "Ram"
+        if key not in st.session_state:
+            st.session_state[key] = value
 
-if "dark_mode" not in st.session_state:
-    st.session_state.dark_mode = True
-
-
-# ==================================================
-# IMAGE FUNCTIONS
-# ==================================================
-
-def get_image_path(filename):
-
-    path = os.path.join(ASSETS, filename)
-
-    if os.path.exists(path):
-        return path
-
-    return None
+    if "history" not in st.session_state:
+        st.session_state.history = load_history()
 
 
-def get_background():
+def create_chat(character):
 
-    path = get_image_path("background.jpg")
+    chat_id = str(uuid.uuid4())
 
-    if path:
+    st.session_state.chat_id = chat_id
+    st.session_state.character = character
+    st.session_state.messages = []
 
-        with open(path, "rb") as file:
+    st.session_state.history[chat_id] = {
+        "character": character,
+        "title": "New Conversation",
+        "messages": [],
+        "created": datetime.now().strftime("%Y-%m-%d %H:%M")
+    }
 
-            encoded = base64.b64encode(
-                file.read()
-            ).decode()
+    save_history()
 
-        return f"data:image/jpeg;base64,{encoded}"
-
-    return None
+    st.session_state.page = "Chat"
 
 
-# ==================================================
+def load_chat(chat_id):
+
+    chat = st.session_state.history.get(chat_id)
+
+    if chat:
+
+        st.session_state.chat_id = chat_id
+        st.session_state.character = chat.get("character")
+        st.session_state.messages = chat.get("messages", [])
+        st.session_state.page = "Chat"
+
+
+def update_chat_history():
+
+    chat_id = st.session_state.chat_id
+
+    if chat_id and chat_id in st.session_state.history:
+
+        chat = st.session_state.history[chat_id]
+
+        chat["messages"] = st.session_state.messages
+
+        if st.session_state.messages:
+
+            first_message = next(
+                (
+                    message["content"]
+                    for message in st.session_state.messages
+                    if message.get("role") == "user"
+                ),
+                "New Conversation"
+            )
+
+            chat["title"] = first_message[:35]
+
+        save_history()
+
+
+# ==========================================
 # THEME
-# ==================================================
-
-background = get_background()
-
-if st.session_state.dark_mode:
-
-    text_color = "#ffffff"
-    secondary_color = "#eadfff"
-    card_background = "rgba(20, 10, 38, 0.90)"
-    chat_background = "rgba(20, 10, 38, 0.90)"
-
-else:
-
-    text_color = "#251638"
-    secondary_color = "#59416f"
-    card_background = "rgba(255, 248, 255, 0.94)"
-    chat_background = "rgba(255, 248, 255, 0.94)"
-
-
-if background:
-
-    background_css = f"""
-    background-image:
-        linear-gradient(
-            rgba(15, 5, 35, 0.42),
-            rgba(15, 5, 35, 0.55)
-        ),
-        url("{background}");
-    """
-
-else:
-
-    background_css = "background-color: #211337;"
-
-
-# ==================================================
-# CUSTOM CSS
-# ==================================================
-
-st.markdown(f"""
-<style>
-
-.stApp {{
-    {background_css}
-    background-size: cover;
-    background-position: center;
-    background-attachment: fixed;
-    color: {text_color};
-}}
-
-header[data-testid="stHeader"] {{
-    background: transparent;
-}}
-
-.block-container {{
-    padding-top: 1.5rem;
-    max-width: 1450px;
-}}
-
-h1, h2, h3, p, label {{
-    color: {text_color};
-}}
-
-.main-title {{
-    text-align: center;
-    font-size: 64px;
-    font-family: Georgia, serif;
-    font-weight: bold;
-    margin-top: 15px;
-    margin-bottom: 5px;
-    text-shadow: 0 0 18px #c69aff;
-}}
-
-.subtitle {{
-    text-align: center;
-    font-family: Georgia, serif;
-    font-size: 22px;
-    color: {secondary_color};
-    margin-bottom: 35px;
-}}
-
-.logo {{
-    font-size: 35px;
-    font-family: Georgia, serif;
-    font-weight: bold;
-    color: white;
-    padding-top: 5px;
-}}
-
-.st-key-card_ram,
-.st-key-card_emilia,
-.st-key-card_rem {{
-    border-radius: 25px;
-    padding: 15px;
-    min-height: 420px;
-    transition: all 0.25s ease;
-    backdrop-filter: blur(12px);
-}}
-
-.st-key-card_ram {{
-    border: 2px solid #ff83c8;
-    background: rgba(65, 15, 50, 0.86);
-    box-shadow: 0 0 15px rgba(255, 100, 190, 0.25);
-}}
-
-.st-key-card_emilia {{
-    border: 2px solid #c39aff;
-    background: rgba(40, 20, 65, 0.86);
-    box-shadow: 0 0 15px rgba(195, 154, 255, 0.25);
-}}
-
-.st-key-card_rem {{
-    border: 2px solid #78baff;
-    background: rgba(15, 35, 70, 0.86);
-    box-shadow: 0 0 15px rgba(120, 186, 255, 0.25);
-}}
-
-.st-key-card_ram:hover,
-.st-key-card_emilia:hover,
-.st-key-card_rem:hover {{
-    transform: translateY(-7px) scale(1.015);
-    box-shadow: 0 0 28px rgba(220, 150, 255, 0.65);
-}}
-
-div.stButton > button {{
-    border-radius: 30px;
-    font-size: 17px;
-    font-weight: bold;
-    padding: 10px 22px;
-    border: 1px solid #d5a5ff;
-    background: linear-gradient(90deg, #b84bd8, #7950dc);
-    color: white;
-    transition: 0.2s;
-}}
-
-div.stButton > button:hover {{
-    transform: scale(1.04);
-    box-shadow: 0 0 15px #c58cff;
-    color: white;
-}}
-
-div[data-testid="stChatMessage"] {{
-    background: {chat_background};
-    border-radius: 15px;
-    padding: 12px;
-}}
-
-</style>
-""", unsafe_allow_html=True)
-
-
-# ==================================================
-# HEADER
-# ==================================================
-
-header_left, header_right = st.columns([4, 1])
-
-with header_left:
-
-    st.markdown(
-        '<div class="logo">📖 🌸 AnimeTutor</div>',
-        unsafe_allow_html=True
-    )
-
-with header_right:
-
-    light_mode = st.toggle(
-        "☀️ Light mode",
-        value=not st.session_state.dark_mode
-    )
-
-    if light_mode == st.session_state.dark_mode:
-
-        st.session_state.dark_mode = not light_mode
-        st.rerun()
-
-
-# ==================================================
-# HOME PAGE
-# ==================================================
-
-if st.session_state.page == "home":
-
-    st.markdown(
-        '<div class="main-title">Choose Your Tutor</div>',
-        unsafe_allow_html=True
-    )
-
-    st.markdown(
-        '<div class="subtitle">'
-        'Every great learning journey begins with the right companion.'
-        '</div>',
-        unsafe_allow_html=True
-    )
-
-    columns = st.columns(3, gap="large")
-
-    for column, name in zip(columns, PERSONALITIES):
-
-        with column:
-
-            with st.container(key=f"card_{name.lower()}"):
-
-                image_column, info_column = st.columns(
-                    [1, 1.15],
-                    gap="small"
-                )
-
-                with image_column:
-
-                    image_path = get_image_path(
-                        IMAGE_FILES[name]
-                    )
-
-                    if image_path:
-
-                        st.image(
-                            image_path,
-                            use_container_width=True
-                        )
-
-                    else:
-
-                        st.markdown(
-                            f"""
-                            <div style="
-                                font-size:100px;
-                                text-align:center;
-                                padding-top:100px;
-                            ">
-                                {EMOJIS[name]}
-                            </div>
-                            """,
-                            unsafe_allow_html=True
-                        )
-
-                with info_column:
-
-                    st.markdown(
-                        f"""
-                        <h2 style="margin-bottom:5px;">
-                            {name} {EMOJIS[name]}
-                        </h2>
-                        """,
-                        unsafe_allow_html=True
-                    )
-
-                    st.markdown(
-                        f"<i>{TAGLINES[name]}</i>",
-                        unsafe_allow_html=True
-                    )
-
-                    st.write("")
-
-                    st.write(DESCRIPTIONS[name])
-
-                    st.write("")
-
-                    if st.button(
-                        "Choose →",
-                        key=f"choose_{name}",
-                        use_container_width=True
-                    ):
-
-                        st.session_state.tutor = name
-                        st.session_state.page = "chat"
-                        st.rerun()
-
-
-# ==================================================
-# CHAT PAGE
-# ==================================================
-
-elif st.session_state.page == "chat":
-
-    tutor = st.session_state.tutor
-
-    back_column, title_column, clear_column = st.columns(
-        [1, 3, 1]
-    )
-
-    with back_column:
-
-        if st.button("← Back"):
-
-            st.session_state.page = "home"
-            st.rerun()
-
-    with title_column:
-
-        st.markdown(
-            f"""
-            <h1 style="text-align:center;">
-                {EMOJIS[tutor]} {tutor}
-            </h1>
-            """,
-            unsafe_allow_html=True
-        )
-
-    with clear_column:
-
-        if st.button("Clear chat"):
-
-            st.session_state.chats[tutor] = []
-            st.rerun()
+# ==========================================
+
+def apply_theme():
+
+    if st.session_state.dark_mode:
+
+        background = "#151515"
+        secondary = "#222222"
+        text = "#f5f5f5"
+        card_hover = "#303030"
+        button_background = "#292929"
+        border = "#444444"
+
+    else:
+
+        background = "#ffffff"
+        secondary = "#f5f5f7"
+        text = "#222222"
+        card_hover = "#eeeeee"
+        button_background = "#f5f5f7"
+        border = "#dddddd"
 
     st.markdown(
         f"""
-        <p style="text-align:center;">
-            {TAGLINES[tutor]}
-        </p>
+        <style>
+
+        .stApp {{
+            background-color: {background};
+            color: {text};
+        }}
+
+        .stApp p,
+        .stApp h1,
+        .stApp h2,
+        .stApp h3,
+        .stApp label {{
+            color: {text};
+        }}
+
+        [data-testid="stSidebar"] {{
+            background-color: {secondary};
+        }}
+
+        [data-testid="stSidebar"] * {{
+            color: {text} !important;
+        }}
+
+        .character-card {{
+            background-color: {secondary};
+            color: {text} !important;
+            padding: 25px;
+            border-radius: 15px;
+            border: 1px solid {border};
+            margin-bottom: 15px;
+            transition: 0.25s ease;
+        }}
+
+        .character-card:hover {{
+            transform: translateY(-5px);
+            background-color: {card_hover};
+            box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+        }}
+
+        .character-card * {{
+            color: {text} !important;
+        }}
+
+        .character-title {{
+            font-size: 28px;
+            font-weight: bold;
+        }}
+
+        .character-description {{
+            font-size: 15px;
+            opacity: 0.85;
+        }}
+
+        .stButton button {{
+            background-color: {button_background} !important;
+            color: {text} !important;
+            border: 1px solid {border} !important;
+            border-radius: 10px !important;
+            transition: 0.2s ease;
+        }}
+
+        .stButton button:hover {{
+            background-color: {card_hover} !important;
+            transform: translateY(-2px);
+        }}
+
+        [data-testid="stChatMessage"] {{
+            background-color: {secondary} !important;
+            border-radius: 12px;
+        }}
+
+        [data-testid="stChatMessage"] p {{
+            color: {text} !important;
+        }}
+
+        [data-testid="stChatInput"] textarea {{
+            color: {text} !important;
+            -webkit-text-fill-color: {text} !important;
+            caret-color: {text} !important;
+            background-color: {secondary} !important;
+        }}
+
+        </style>
         """,
         unsafe_allow_html=True
     )
 
-    # Display previous messages
 
-    for message in st.session_state.chats[tutor]:
+# ==========================================
+# SIDEBAR
+# ==========================================
 
-        with st.chat_message(message["role"]):
+def render_sidebar():
 
-            st.markdown(message["content"])
+    with st.sidebar:
 
-    # Student input
+        st.title("📚 AnimeTutor")
+        st.caption("Your AI learning companions")
 
-    prompt = st.chat_input(
-        "Ask your tutor something..."
+        st.divider()
+
+        st.toggle("🌙 Dark Mode", key="dark_mode")
+
+        st.divider()
+
+        if st.button("🏠 Home", use_container_width=True):
+            st.session_state.page = "Home"
+
+        if st.button("ℹ️ About", use_container_width=True):
+            st.session_state.page = "About"
+
+        if st.button("📝 Report a Problem", use_container_width=True):
+            st.session_state.page = "Report"
+
+        st.divider()
+
+        st.subheader("💬 Chat History")
+
+        if st.session_state.history:
+
+            for chat_id, chat in reversed(
+                list(st.session_state.history.items())
+            ):
+
+                title = chat.get("title", "Conversation")
+                character = chat.get("character", "Unknown")
+
+                label = f"{character}: {title}"
+
+                if st.button(
+                    label[:35],
+                    key=f"history_{chat_id}",
+                    use_container_width=True
+                ):
+
+                    load_chat(chat_id)
+
+        else:
+
+            st.caption("No conversations yet.")
+
+
+# ==========================================
+# CHARACTER IMAGE
+# ==========================================
+def show_character_image(character_name):
+
+    image_path = CHARACTERS[character_name]["image"]
+
+    if image_path.exists():
+
+        st.image(
+            str(image_path),
+            width=150
+        )
+
+    else:
+
+        st.write(CHARACTERS[character_name]["emoji"])
+
+# ==========================================
+# HOME PAGE
+# ==========================================
+
+def render_home():
+
+    st.title("Welcome to AnimeTutor 📚")
+
+    st.write(
+        "Choose your learning companion. "
+        "Each character has a different personality and teaching style."
     )
 
-    if prompt:
+    st.write("")
 
-        st.session_state.chats[tutor].append({
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        show_character_image("Akari")
+
+        st.markdown("""
+        <div class="character-title">
+            🌸 Akari
+        </div>
+
+        <p><b>Tsundere</b></p>
+
+        <p class="character-description">
+            Competitive, stubborn and secretly considerate.
+            She might tease you, but she wants you to succeed.
+        </p>
+        """, unsafe_allow_html=True)
+
+        if st.button(
+            "Talk to Akari",
+            key="akari_button",
+            use_container_width=True
+        ):
+            create_chat("Akari")
+            st.rerun()
+
+    with col2:
+
+        show_character_image("Mizuki")
+
+        st.markdown("""
+        <div class="character-title">
+            ❄️ Mizuki
+        </div>
+
+        <p><b>Kuudere</b></p>
+
+        <p class="character-description">
+            Calm, intelligent and observant.
+            She prefers logic, but quietly cares about your progress.
+        </p>
+        """, unsafe_allow_html=True)
+
+        if st.button(
+            "Talk to Mizuki",
+            key="mizuki_button",
+            use_container_width=True
+        ):
+            create_chat("Mizuki")
+            st.rerun()
+
+    st.divider()
+
+    st.subheader("About AnimeTutor")
+
+    st.write(
+        "AnimeTutor is a character-based AI tutoring project. "
+        "Learn, ask questions and explore different teaching personalities."
+    )
+
+    st.caption(
+        "AI-generated responses can contain mistakes. "
+        "Please report incorrect or inappropriate answers."
+    )
+# ==========================================
+# CHAT PAGE
+# ==========================================
+
+def render_chat():
+
+    character_name = st.session_state.character
+
+    if character_name not in CHARACTERS:
+        st.session_state.page = "Home"
+        st.rerun()
+        return
+
+    character = CHARACTERS[character_name]
+
+    col1, col2 = st.columns([5, 1])
+
+    with col1:
+        st.title(f"{character['emoji']} {character_name}")
+        st.caption(
+            f"{character['archetype']} | {character['description']}"
+        )
+
+    with col2:
+        if st.button("＋ New Chat", use_container_width=True):
+            create_chat(character_name)
+            st.rerun()
+
+    st.divider()
+
+    # Display previous messages
+
+    for message in st.session_state.messages:
+
+        role = message.get("role", "assistant")
+        content = message.get("content", "")
+
+        if role == "assistant":
+
+            with st.chat_message(
+                "assistant",
+                avatar=str(CHARACTERS[character_name]["image"])
+            ):
+                st.markdown(content)
+
+        elif role == "user":
+
+            with st.chat_message("user"):
+                st.markdown(content)
+
+    # User input
+
+    user_input = st.chat_input(
+        f"Message {character_name}..."
+    )
+
+    if user_input:
+
+        st.session_state.messages.append({
             "role": "user",
-            "content": prompt
+            "content": user_input
         })
 
+        update_chat_history()
+
         with st.chat_message("user"):
+            st.markdown(user_input)
 
-            st.markdown(prompt)
+        with st.chat_message(
+            "assistant",
+            avatar=str(CHARACTERS[character_name]["image"])
+        ):
 
-        system_prompt = (
-            COMMON_RULES + PERSONALITIES[tutor]
+            response_placeholder = st.empty()
+
+            try:
+
+                messages = [
+                    {
+                        "role": "system",
+                        "content": character["prompt"]
+                    }
+                ]
+
+                messages.extend(st.session_state.messages)
+
+                response = ollama.chat(
+                    model=MODEL,
+                    messages=messages
+                )
+
+                answer = response["message"]["content"]
+
+                response_placeholder.markdown(answer)
+
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": answer
+                })
+
+                update_chat_history()
+
+            except Exception as error:
+
+                response_placeholder.error(
+                    "I couldn't connect to the AI model."
+                )
+
+                st.caption(
+                    "Check that Ollama is running and llama3.2 is installed."
+                )
+
+                st.code(str(error))
+
+# ==========================================
+# ABOUT PAGE
+# ==========================================
+
+def render_about():
+
+    st.title("About AnimeTutor")
+
+    st.write(
+        """
+        AnimeTutor is an AI tutoring project built around
+        different character archetypes.
+
+        Instead of having one generic assistant, users can
+        choose characters with different personalities
+        and communication styles.
+        """
+    )
+
+    st.subheader("Characters")
+
+    st.markdown("""
+    - 🌸 **Akari:** Tsundere
+    - ❄️ **Mizuki:** Kuudere
+    """)
+
+    st.subheader("Development")
+
+    st.write("Created by Astraea under Regulus Forge.")
+
+    st.caption("Ideas forged into reality.")
+
+
+# ==========================================
+# REPORT PAGE
+# ==========================================
+
+def render_report():
+
+    st.title("Report a Problem")
+
+    st.write(
+        "Found an incorrect answer or a technical problem? "
+        "Submit a report here."
+    )
+
+    with st.form("report_form"):
+
+        category = st.selectbox(
+            "Problem type",
+            [
+                "Incorrect AI response",
+                "Technical problem",
+                "Character problem",
+                "Other"
+            ]
         )
 
-        messages = [
-            {
-                "role": "system",
-                "content": system_prompt
-            }
-        ]
-
-        messages.extend(
-            st.session_state.chats[tutor]
+        description = st.text_area(
+            "Describe the problem"
         )
 
-        with st.chat_message("assistant"):
+        submitted = st.form_submit_button(
+            "Submit Report"
+        )
 
-            with st.spinner(
-                f"{tutor} is thinking..."
-            ):
+        if submitted:
+
+            if description.strip():
 
                 try:
 
-                    response = ollama.chat(
-                        model="llama3.2",
-                        messages=messages
-                    )
+                    with open(
+                        REPORT_FILE,
+                        "a",
+                        encoding="utf-8"
+                    ) as file:
 
-                    answer = response[
-                        "message"
-                    ]["content"]
+                        file.write(
+                            f"\nDate: {datetime.now()}\n"
+                            f"Category: {category}\n"
+                            f"Description: {description}\n"
+                            f"{'=' * 40}\n"
+                        )
 
-                    st.markdown(answer)
+                    st.success("Report saved.")
 
-                    st.session_state.chats[tutor].append({
-                        "role": "assistant",
-                        "content": answer
-                    })
+                except OSError:
 
-                except Exception as error:
+                    st.error("Could not save the report.")
 
-                    st.error(
-                        "I couldn't connect to Ollama. "
-                        "Make sure Ollama is running and "
-                        "llama3.2 is installed."
-                    )
+            else:
 
-                    st.caption(str(error))
+                st.warning("Please describe the problem.")
 
+
+# ==========================================
+# MAIN APPLICATION
+# ==========================================
+
+initialize()
+
+render_sidebar()
+
+apply_theme()
+
+page = st.session_state.page
+
+if page == "Home":
+
+    render_home()
+
+elif page == "Chat":
+
+    render_chat()
+
+elif page == "About":
+
+    render_about()
+
+elif page == "Report":
+
+    render_report()
+
+else:
+
+    st.session_state.page = "Home"
+    st.rerun()
